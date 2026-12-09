@@ -1,18 +1,44 @@
 const Product = require('../Models/Products');
 const sendEmail = require("../Middleware/EmailSender");
+const processImage = require("../Utility/ProcessImage");
+const uploadToCloudinary = require("../Utility/UploadToCloudinary");
+const deleteFromCloudinary = require("../Utility/DeleteFromCloudinary");
 
 //Create a new product
 exports.createProduct = async (req, res) => {
     try {
+        let uploadedImagePublicId = null;
 
         //Check if all required fields are provided
-        if (!req.body.name || !req.body.size || !req.body.description || !req.body.price || !req.body.quantity || !req.body.category || !req.body.expiryDate) {
+        if (!req.body.name || !req.body.size || !req.body.description || req.body.price === undefined || req.body.price === "" || req.body.quantity === undefined || req.body.quantity === "" || !req.body.category || !req.body.expiryDate) {
             return res.status(400).json({ message: 'Please provide all required fields' });
         }
+
         const { name, size, description, price, quantity, color, category, expiryDate, brand, IsAvailable } = (req.body);
 
-        const image = req.file ? req.file.path : null;
+        //Image processing and upload
+        let imageUrl = null;
 
+        if (req.file) {
+            let processedImage;
+
+            try {
+                //Validate and process the uploaded image
+                processedImage = await processImage(req.file.buffer);
+            } catch (error) {
+                return res.status(400).json({
+                    message: "Invalid image", error: error.message
+                });
+            }
+
+            //Upload the processed image to Cloudinary
+            const uploadResult = await uploadToCloudinary(processedImage);
+
+            imageUrl = uploadResult.secure_url;
+            uploadedImagePublicId = uploadResult.public_id;
+        }
+
+        //Create Product
         const product = new Product({
             name,
             size,
@@ -22,21 +48,55 @@ exports.createProduct = async (req, res) => {
             color,
             category,
             expiryDate,
-            image,
+            image: imageUrl,
             brand,
             IsAvailable
         });
 
-        await product.save();
+        try {
+            await product.save();
+        } catch (error) {
+            //If saving the product fails, delete the uploded image
+            if (uploadedImagePublicId) {
+                try {
+                    const result = await deleteFromCloudinary(uploadedImagePublicId);
+
+                    if (result.result !== "ok") {
+                        console.error("Cloudinary image cleanup was not confirmed:", result);
+                    }
+                } catch (cleanupError) {
+                    console.error(
+                        "failed to delete uploaded image from Cloudinary:",
+                        cleanupError.message
+                    );
+                }
+            }
+
+            throw error;
+        }
 
         //Send email notification to the admin that a new product has been created
-        const subject = "New Product Created";
-        const text = `A new product has been created:\n\nName: ${name}\nSize: ${size}\nDescription: ${description}\nPrice: ${price}\nQuantity: ${quantity}\nColor: ${color}\nCategory: ${category}\nExpiryDate: ${expiryDate}\nBrand: ${brand}\nIsAvailable: ${IsAvailable}`;
-        await sendEmail("kingsleyvivian47@gmail.com", subject, text);
+        const adminEmail = process.env.ADMIN_EMAIL;
+
+        if (!adminEmail) {
+            console.error("ADMIN_EMAIL is not configured in the environment");
+        } else {
+            try {
+                const subject = "New Product Created";
+
+                const text = `A new product has been created:\n\nName: ${name}\nSize: ${size}\nDescription: ${description}\nPrice: ${price}\nQuantity: ${quantity}\nColor: ${color}\nCategory: ${category}\nExpiryDate: ${expiryDate}\nBrand: ${brand}\nIsAvailable: ${IsAvailable}`;
+
+                await sendEmail(adminEmail, subject, text);
+            } catch (emailError) {
+                console.error("Admin notification failed:", emailError.message);
+            }
+        }
 
 
         res.status(201).json({ message: 'Product created successfully', product });
     } catch (error) {
+        console.error("Product creation error:", error);
+
         res.status(500).json({ message: "Error creating product", error: error.message });
     }
 };
