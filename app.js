@@ -18,5 +18,5 @@ app.use("/api/users", userRoute); //use the user route for all requests starting
 
 
 app.listen(process.env.PORT, () => {
-    console.log('Server is running on port ${process.env.PORT}');
+    console.log(`Server is running on port ${process.env.PORT}`);
 });
